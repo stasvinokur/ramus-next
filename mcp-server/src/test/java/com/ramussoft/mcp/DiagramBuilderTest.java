@@ -1,6 +1,9 @@
 package com.ramussoft.mcp;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import java.awt.Dimension;
@@ -25,7 +28,9 @@ import com.ramussoft.pb.Function;
 import com.ramussoft.pb.Row;
 import com.ramussoft.pb.Sector;
 import com.ramussoft.pb.data.negine.NSectorBorder;
+import com.ramussoft.pb.idef.visual.MovingArea;
 import com.ramussoft.pb.idef.visual.MovingPanel;
+import com.ramussoft.pb.idef.elements.PaintSector;
 import com.ramussoft.pb.print.PIDEF0painter;
 
 /**
@@ -211,6 +216,71 @@ public class DiagramBuilderTest {
         }
     }
 
+    @Test
+    public void dfdReferenceKeepsInheritedLinksAndDefaultLabelStyleAfterReopen() throws Exception {
+        Assume.assumeFalse(GraphicsEnvironment.isHeadless());
+        File file = new File(folder.getRoot(), "dfd.rsf");
+
+        try (ModelSession session = ModelSession.createNew(file)) {
+            Qualifier model = session.addModel("Orders", MovingArea.DIAGRAM_TYPE_DFD);
+            DataPlugin plugin = session.getDataPlugin(model);
+            DiagramBuilder upper = new DiagramBuilder(session, model, plugin.getBaseFunction());
+            Function process = upper.addActivity("Accept orders", 350.0, 130.0);
+            Function customer = createReference(upper);
+            upper.addArrow("Order", DiagramBuilder.End.on(customer, MovingPanel.RIGHT),
+                    DiagramBuilder.End.on(process, MovingPanel.LEFT));
+            upper.addArrow("Receipt", DiagramBuilder.End.on(process, MovingPanel.LEFT),
+                    DiagramBuilder.End.on(customer, MovingPanel.RIGHT));
+            upper.commit();
+
+            DiagramBuilder lower = new DiagramBuilder(session, model, process);
+            Function intake = lower.addActivity("Register order", 350.0, 130.0);
+            Function customerReference = createReference(lower);
+            lower.commit();
+            lower = new DiagramBuilder(session, model, process);
+            lower.addArrow("Order", DiagramBuilder.End.on(customerReference, MovingPanel.RIGHT),
+                    DiagramBuilder.End.on(intake, MovingPanel.LEFT), null, null, null, null, null, true);
+            lower.addArrow("Receipt", DiagramBuilder.End.on(intake, MovingPanel.LEFT),
+                    DiagramBuilder.End.on(customerReference, MovingPanel.RIGHT), null, null, null,
+                    null, null, true);
+            lower.commit();
+            session.save();
+        }
+
+        try (ModelSession session = new ModelSession(file, true)) {
+            Qualifier model = IDEF0Plugin.getBaseQualifiers(session.getEngine()).get(0);
+            DataPlugin plugin = session.getDataPlugin(model);
+            Function base = plugin.getBaseFunction();
+            DiagramGeometry upper = DiagramGeometry.read(plugin, base);
+            PaintSector upperOrder = upper.arrowNamed("Order");
+            PaintSector upperReceipt = upper.arrowNamed("Receipt");
+            Function process = upperOrder.getSector().getEnd().getFunction();
+            DiagramGeometry lower = DiagramGeometry.read(plugin, process);
+            PaintSector order = lower.arrowNamed("Order");
+            PaintSector receipt = lower.arrowNamed("Receipt");
+
+            assertEquals(2, lower.sectors().size());
+            assertSame(upperOrder.getSector().getEnd().getCrosspoint(),
+                    order.getSector().getStart().getCrosspoint());
+            assertSame(upperReceipt.getSector().getStart().getCrosspoint(),
+                    receipt.getSector().getEnd().getCrosspoint());
+            for (PaintSector paint : List.of(upperOrder, upperReceipt, order, receipt)) {
+                assertFalse(paint.isPart());
+                assertFalse(paint.isShowTilda());
+                assertEquals(8, paint.getFont().getSize());
+                assertNotNull(paint.getText());
+            }
+        }
+    }
+
+    private static Function createReference(DiagramBuilder builder) {
+        Function reference = builder.getArea().createFunctionalObject(
+                50, 130, Function.TYPE_EXTERNAL_REFERENCE, builder.getParent());
+        reference.setName("Customer");
+        reference.setBounds(new com.dsoft.pb.types.FRectangle(50, 130, 112, 54));
+        return reference;
+    }
+
     /**
      * Taking things off a diagram again. The arrows of a removed box have to go with it: one
      * left pointing at a box that is not there is the corruption that opens as an empty page.
@@ -308,6 +378,7 @@ public class DiagramBuilderTest {
             Function a0 = context.addActivity("Работа", null, null);
             context.addArrow("Заявка", DiagramBuilder.End.frame(MovingPanel.LEFT),
                     DiagramBuilder.End.on(a0, MovingPanel.LEFT), null, null, 8, null);
+            context.setArrow("Заявка", null, null, null, true, null, null);
             context.commit();
             session.save();
         }

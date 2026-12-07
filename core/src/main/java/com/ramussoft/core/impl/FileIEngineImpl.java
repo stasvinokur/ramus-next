@@ -454,6 +454,48 @@ public class FileIEngineImpl extends IEngineImpl {
             writeFileNameToLock(file);
     }
 
+    /**
+     * Writes and closes the new archive before replacing the target. On Windows,
+     * the old archive must also be closed before its path can be replaced.
+     */
+    public void saveToFileAtomically(File target) throws IOException {
+        java.nio.file.Path archive = target.toPath().toAbsolutePath();
+        java.nio.file.Path partial = java.nio.file.Files.createTempFile(
+                archive.getParent(), target.getName(), ".part");
+        File previous = this.file;
+        boolean hadArchive = zFile != null;
+        try {
+            saveToFileA(partial.toFile());
+            if (hadArchive) {
+                zFile.close();
+                zFile = null;
+            }
+            try {
+                java.nio.file.Files.move(partial, archive,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (java.nio.file.AtomicMoveNotSupportedException unsupported) {
+                java.nio.file.Files.move(partial, archive,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+            this.file = target;
+            zFile = new ZipFile(target);
+            if (oLock != null)
+                writeFileNameToLock(target);
+        } catch (IOException failure) {
+            if (hadArchive && zFile == null && previous != null && previous.isFile()) {
+                try {
+                    zFile = new ZipFile(previous);
+                } catch (IOException recoveryFailure) {
+                    failure.addSuppressed(recoveryFailure);
+                }
+            }
+            throw failure;
+        } finally {
+            java.nio.file.Files.deleteIfExists(partial);
+        }
+    }
+
     private void saveToFileA(File out) throws IOException {
         ZipOutputStream zos = saveToFileNotCloseFile(out);
         zos.close();

@@ -9,9 +9,12 @@ import java.util.Vector;
 import com.dsoft.pb.types.FRectangle;
 import com.dsoft.pb.types.FloatPoint;
 import com.dsoft.utils.DataLoader;
+import com.dsoft.utils.Options;
 import com.ramussoft.common.Engine;
 import com.ramussoft.common.Qualifier;
+import com.ramussoft.pb.Crosspoint;
 import com.ramussoft.pb.DataPlugin;
+import com.ramussoft.pb.data.negine.NSectorBorder;
 import com.ramussoft.pb.Function;
 import com.ramussoft.pb.Row;
 import com.ramussoft.pb.Sector;
@@ -115,10 +118,12 @@ final class DiagramBuilder {
         // unset and the box comes out looking like nothing a user could have drawn.
         Function function = area.createFunctionalObject(0, 0, Function.TYPE_PROCESS, parent);
         function.setName(name);
+        if (parent.getDecompositionType() == MovingArea.DIAGRAM_TYPE_DFD)
+            function.setDecompositionType(MovingArea.DIAGRAM_TYPE_DFD);
         // Before measuring, not after: the size of the box is decided by how big the name is
         // written, and a box fitted to one font and drawn in another is fitted to nothing.
         if (fontSize != null)
-            function.setFont(new Font(BOX_FONT_FAMILY, Font.PLAIN, fontSize));
+            function.setFont(function.getFont().deriveFont(fontSize.floatValue()));
 
         FRectangle rect = fitToName(function, name);
         double[] place = (x == null || y == null) ? nextOnTheDiagonal(rect) : new double[]{x, y};
@@ -183,8 +188,6 @@ final class DiagramBuilder {
         rect.setHeight(Math.min(Math.max(height, minimumHeight()), maxBoxHeight()));
         return rect;
     }
-
-    private static final String BOX_FONT_FAMILY = "Dialog";
 
     /**
      * How small a box may be. Tall enough that four arrows down one side leave room for their
@@ -294,9 +297,20 @@ final class DiagramBuilder {
 
         final int side;
 
+        final Double position;
+
         private End(Function activity, int side) {
+            this(activity, side, null);
+        }
+
+        private End(Function activity, int side, Double position) {
             this.activity = activity;
             this.side = side;
+            this.position = position;
+        }
+
+        static End on(Function activity, int side, Double position) {
+            return new End(activity, side, position);
         }
 
         static End on(Function activity, int side) {
@@ -327,6 +341,13 @@ final class DiagramBuilder {
      */
     void addArrow(String name, End from, End to, Double labelX, Double labelY,
                   Integer fontSize, Double labelWidth) {
+        addArrow(name, from, to, labelX, labelY, fontSize, labelWidth, null, false);
+    }
+
+    void addArrow(String name, End from, End to, Double labelX, Double labelY,
+                  Integer fontSize, Double labelWidth, List<double[]> bends,
+                  boolean replaceInherited) {
+        InheritedDfdEnd inherited = replaceInherited ? removeInheritedStub(name, from, to) : null;
         // An arrow that crosses the edge of the page may already be here, waiting: when a
         // parent diagram's arrow arrives at this activity, the model puts the other half of
         // it on this diagram as a stub with one end loose. Drawing a second one is what
@@ -353,8 +374,15 @@ final class DiagramBuilder {
             throw new IllegalStateException("The arrow \"" + name + "\" was not created. "
                     + "The two ends may be the same, or the activity may not be on this "
                     + "diagram.");
+        if (bends != null)
+            routeBetweenBoxes(created, start, end, bends);
         created.getSector().setStream(stream(name),
                 ReplaceStreamType.CHILDREN);
+        if (inherited != null) {
+            Sector sector = created.getSector();
+            attachDfdContinuation(sector, inherited.input() ? sector.getStart() : sector.getEnd(),
+                    inherited.point());
+        }
 
         End box = from.activity == null ? to : from;
         double[] anchor = from.activity == null ? end : start;
@@ -374,6 +402,94 @@ final class DiagramBuilder {
      *
      * @param leaving whether the box is where the arrow starts rather than where it ends.
      */
+    private record InheritedDfdEnd(Crosspoint point, boolean input) {}
+
+    private InheritedDfdEnd removeInheritedStub(String name, End from, End to) {
+        PaintSector stub = null;
+        for (PaintSector paint : geometry.sectors()) {
+            Sector sector = paint.getSector();
+            if (sector == null || !paint.isPart() || !name.equals(sector.getName()))
+                continue;
+            if (stub != null)
+                throw new IllegalArgumentException("More than one inherited segment is named " + name);
+            stub = paint;
+        }
+        if (stub == null)
+            return null;
+
+        boolean input = stub.getEnd() == null;
+        Function localBoundary = input ? from.activity : to.activity;
+        if (localBoundary == null || localBoundary.getType() < Function.TYPE_EXTERNAL_REFERENCE)
+            throw new IllegalArgumentException("Use an external entity or a data store at the inherited end.");
+        Sector sector = stub.getSector();
+        Crosspoint point = (input ? sector.getStart() : sector.getEnd()).getCrosspoint();
+        stub.remove();
+        return point == null ? null : new InheritedDfdEnd(point, input);
+    }
+
+    static void attachDfdContinuation(Sector segment, NSectorBorder endpoint, Crosspoint inherited) {
+        Crosspoint old = endpoint.getCrosspoint();
+        if (old == inherited)
+            return;
+        if (old != null) {
+            Sector[] opposite = old.getOppozite(segment);
+            for (Sector stub : opposite) {
+                if (endpoint.getFunction() == null || !endpoint.getFunction().equals(stub.getFunction())
+                        || stub.getStart().getCrosspoint() != null
+                            && stub.getEnd().getCrosspoint() != null)
+                    throw new IllegalArgumentException("The child endpoint already belongs to a different flow.");
+            }
+            // Ramus creates unused continuations under references as well as activities.
+            // A reference representing the parent boundary can only use one continuation.
+            for (Sector stub : opposite)
+                stub.remove();
+        }
+        byte[] visual = segment.getVisualAttributes();
+        endpoint.setCrosspointA(inherited);
+        endpoint.commit();
+        segment.setVisualAttributes(visual);
+    }
+
+    private static void routeBetweenBoxes(PaintSector sector, double[] start, double[] end,
+                                          List<double[]> bends) {
+        if (start == null || end == null)
+            throw new IllegalArgumentException("Explicit waypoints require two box endpoints.");
+        double tolerance = 0.00001;
+        var path = new java.util.ArrayList<double[]>();
+        path.add(start);
+        path.addAll(bends);
+        path.add(end);
+        for (int i = 1; i < path.size(); i++) {
+            double[] previous = path.get(i - 1);
+            double[] current = path.get(i);
+            boolean sameX = Math.abs(previous[0] - current[0]) < tolerance;
+            boolean sameY = Math.abs(previous[1] - current[1]) < tolerance;
+            if (sameX == sameY)
+                throw new IllegalArgumentException("Every route segment must be horizontal or vertical and have positive length.");
+        }
+        Point first = sector.getStartPoint(), last = sector.getEndPoint();
+        Point[] replaced = new Point[path.size()];
+        for (Point point : sector.getPoints())
+            point.remove();
+        for (int i = 0; i < path.size(); i++) {
+            double[] current = path.get(i);
+            Point before = i == 0 ? null : replaced[i - 1];
+            Ordinate x = before != null && Math.abs(before.getX() - current[0]) < tolerance
+                    ? before.getXOrdinate() : new Ordinate(Ordinate.TYPE_X);
+            Ordinate y = before != null && Math.abs(before.getY() - current[1]) < tolerance
+                    ? before.getYOrdinate() : new Ordinate(Ordinate.TYPE_Y);
+            x.setPosition(current[0]);
+            y.setPosition(current[1]);
+            Point point = i == 0 ? first : i == path.size() - 1 ? last : new Point(x, y);
+            if (point == first || point == last) {
+                point.setXOrdinate(x);
+                point.setYOrdinate(y);
+            }
+            replaced[i] = point;
+        }
+        sector.setPoints(replaced);
+    }
+
     private boolean connectStub(String name, End box, boolean leaving,
                                 Double labelX, Double labelY, Integer fontSize,
                                 Double labelWidth) {
@@ -437,13 +553,6 @@ final class DiagramBuilder {
         return true;
     }
 
-    /**
-     * The size an arrow's name is written in. The shipped models use ten, and so does the
-     * application's own default - this only becomes a decision because it has to be WRITTEN,
-     * see {@link #nameIt}.
-     */
-    private static final int ARROW_FONT_SIZE = 10;
-
     /** The least a name is set back from its own line. */
     private static final double LABEL_GAP = 3;
 
@@ -492,13 +601,14 @@ final class DiagramBuilder {
     private void nameIt(PaintSector arrow, Function activity, int side, int slot,
                         boolean leavesABox, Double labelX, Double labelY, Integer fontSize,
                         Double labelWidth) {
-        arrow.setFont(new Font(ARROW_FONT_FAMILY, Font.PLAIN,
-                fontSize == null ? ARROW_FONT_SIZE : fontSize));
+        Font standardFont = Options.getFont("DEFAULT_ARROW_FONT", new Font("Dialog", Font.PLAIN, 8));
+        arrow.setFont(fontSize == null ? standardFont : standardFont.deriveFont(fontSize.floatValue()));
         // Not saved by PaintSector.save and not by the path that creates a sector - that call
         // is commented out there - so it has to be asked for.
         arrow.saveVisual();
 
         arrow.createTexts();
+        arrow.setShowTilda(false);
 
         // Where the name goes to sit. An arrow that leaves a box is named just outside the
         // box that produces it - that is where a drawn diagram puts it, and the middle of the
@@ -511,10 +621,10 @@ final class DiagramBuilder {
                 : new FloatPoint(exit.getX(), exit.getY());
         boolean vertical = side == MovingPanel.TOP || side == MovingPanel.BOTTOM;
         MovingLabel label = geometry.labelOf(arrow);
-        if (label == null)
-            // The group already has its name somewhere else - a branch of an arrow drawn
-            // earlier. Leaving that one where the modeller or an earlier call put it.
+        if (label == null) {
+            PaintSector.save(arrow, new DataLoader.MemoryData(), plugin.getEngine());
             return;
+        }
         // Measured rather than fitted. resetBoundsX only ever GROWS a label to its minimum,
         // and it measures at the width the label already has - which for a new one is narrow,
         // so a name comes out three lines tall and stacks onto its neighbours. Measuring at a
@@ -525,9 +635,7 @@ final class DiagramBuilder {
                 new Rectangle2D.Double(0, 0, roomFor(labelWidth), 0));
         FRectangle box = new FRectangle(0, 0, needed.getWidth(), needed.getHeight());
 
-        // How far the name stands off its line. Far enough that the zig-zag reads as one and
-        // not as a dot, but never so far that it crosses into the lane of the arrow beside
-        // it: the room is whatever the spacing between two arrows leaves over the name.
+        // Keep the label close to its arrow and clear of the neighboring arrow.
         double lane = activityBounds == null ? 0
                 : (vertical ? activityBounds.getWidth() : activityBounds.getHeight())
                         / (SLOTS + 1);
@@ -564,31 +672,8 @@ final class DiagramBuilder {
         }
         label.setBounds(new FRectangle(x, y, box.getWidth(), box.getHeight()));
 
-        // The zig-zag runs from the line to the name, so it belongs beside the name rather
-        // than at the middle of the arrow. setTildaPos hit-tests the point and dereferences
-        // the result without checking, so it is only ever called on a point already known to
-        // be on the line; otherwise the middle stands, which is where the name is anyway.
-        List<PaintSector> touched = null;
-        if (labelX == null) {
-            double[] near = vertical
-                    ? new double[]{anchor.getX(), y + box.getHeight() / 2}
-                    : nearTheExit(arrow, leavesABox);
-            if (near != null && arrow.isOnMe(near[0], near[1]) != null)
-                touched = arrow.setTildaPos(near[0], near[1]);
-        }
-        if (touched == null)
-            arrow.setShowTilda(true);
-
-        Engine engine = plugin.getEngine();
-        PaintSector.save(arrow, new DataLoader.MemoryData(), engine);
-        // setTildaPos moves the label off its neighbours, so they are stale until written.
-        if (touched != null)
-            for (PaintSector also : touched)
-                if (also != arrow)
-                    PaintSector.save(also, new DataLoader.MemoryData(), engine);
+        PaintSector.save(arrow, new DataLoader.MemoryData(), plugin.getEngine());
     }
-
-    private static final String ARROW_FONT_FAMILY = "Dialog";
 
     /**
      * The box a label put here would be printed across, or null if it crosses none.
@@ -608,27 +693,6 @@ final class DiagramBuilder {
                 return bounds;
         }
         return null;
-    }
-
-    /**
-     * A point on the arrow just after it leaves the box, for the zig-zag to start from. Null
-     * when the arrow does not leave a box, or when its first run is too short to hold a point
-     * that is neither of its ends.
-     */
-    private double[] nearTheExit(PaintSector arrow, boolean leavesABox) {
-        if (!leavesABox || arrow.getPinCount() == 0)
-            return null;
-        PaintSector.Pin first = arrow.getPin(0);
-        Point start = first.getStart();
-        Point end = first.getEnd();
-        if (start == null || end == null)
-            return null;
-        double length = Math.abs(first.getLength());
-        if (length < BRANCH_ROOM)
-            return null;
-        double at = Math.min(BRANCH_ROOM, length / 2) / length;
-        return new double[]{start.getX() + (end.getX() - start.getX()) * at,
-                start.getY() + (end.getY() - start.getY()) * at};
     }
 
     /**
@@ -810,7 +874,7 @@ final class DiagramBuilder {
             return null;
         FRectangle bounds = end.activity.getBounds();
         int slot = occupied(end.activity, end.side) % SLOTS;
-        double along = (slot + 1.0) / (SLOTS + 1);
+        double along = end.position == null ? (slot + 1.0) / (SLOTS + 1) : end.position;
         switch (end.side) {
             case MovingPanel.LEFT:
                 return new double[]{bounds.getLeft(),
@@ -860,7 +924,7 @@ final class DiagramBuilder {
         if (name != null)
             activity.setName(name);
         if (fontSize != null) {
-            activity.setFont(new Font(BOX_FONT_FAMILY, Font.PLAIN, fontSize));
+            activity.setFont(activity.getFont().deriveFont(fontSize.floatValue()));
             if (width == null && height == null) {
                 // A name that fitted at ten points does not fit at fourteen. Refitted unless
                 // the caller is setting the size itself in the same breath.
@@ -890,15 +954,22 @@ final class DiagramBuilder {
      */
     void setArrow(String name, String newName, Double labelX, Double labelY,
                   Boolean tilde, Integer fontSize, Double labelWidth) {
-        PaintSector arrow = geometry.arrowNamed(name);
+        setArrow(name, null, newName, labelX, labelY, tilde, fontSize, labelWidth);
+    }
+
+    void setArrow(String name, Long segmentId, String newName, Double labelX, Double labelY,
+                  Boolean tilde, Integer fontSize, Double labelWidth) {
+        PaintSector arrow = segmentId == null ? geometry.arrowNamed(name) : geometry.arrowById(segmentId);
+        if (arrow != null && segmentId != null && !name.equals(arrow.getSector().getName()))
+            throw new IllegalArgumentException("The selected arrow segment does not carry " + name);
         if (arrow == null)
-            throw new IllegalArgumentException("No arrow called \"" + name + "\" on this "
+            throw new IllegalArgumentException("No matching arrow called \"" + name + "\" on this "
                     + "diagram. get_diagram lists the arrows it has.");
 
         if (newName != null)
             arrow.getSector().setStream(stream(newName), ReplaceStreamType.CHILDREN);
         if (fontSize != null) {
-            arrow.setFont(new Font(ARROW_FONT_FAMILY, Font.PLAIN, fontSize));
+            arrow.setFont(arrow.getFont().deriveFont(fontSize.floatValue()));
             arrow.saveVisual();
         }
         if (tilde != null)
