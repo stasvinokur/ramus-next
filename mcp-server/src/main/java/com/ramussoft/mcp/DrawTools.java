@@ -10,8 +10,14 @@ import io.modelcontextprotocol.server.McpSyncServer;
 import com.ramussoft.common.Qualifier;
 import com.ramussoft.common.journal.Journaled;
 import com.ramussoft.common.Engine;
+import com.ramussoft.common.Attribute;
+import com.ramussoft.database.common.RowSet;
+import com.dsoft.pb.types.FRectangle;
+import com.ramussoft.pb.idef.visual.MovingArea;
 import com.ramussoft.pb.DataPlugin;
 import com.ramussoft.pb.Function;
+import com.ramussoft.pb.Sector;
+import com.ramussoft.pb.data.negine.NSectorBorder;
 
 /**
  * Drawing: the boxes on a diagram and the arrows between them.
@@ -30,13 +36,15 @@ final class DrawTools {
             return;
 
         Tools.addTool(server, json, "add_activity",
-                "Adds an activity box to a diagram. The diagram is the decomposition of the "
+                "Adds a process to a diagram, or an external entity or data store when kind is set for a DFD. The diagram is the decomposition of the "
                         + "activity you name as the parent - leave it out for the top of the "
                         + "model. Position is optional: without one the boxes step down the "
                         + "diagonal, the way an IDEF0 diagram is laid out. An IDEF0 context "
                         + "diagram holds exactly one activity; the second one goes inside it. "
                         + "Held in memory until you call save.",
                 "{\"type\":\"object\",\"properties\":{"
+                        + "\"kind\":{\"type\":\"string\",\"enum\":[\"process\",\"external\",\"store\"]},"
+                        + "\"width\":{\"type\":\"number\"},\"height\":{\"type\":\"number\"},"
                         + "\"name\":{\"type\":\"string\",\"description\":\"What the activity "
                         + "does - a verb phrase, as IDEF0 asks.\"},"
                         + "\"parent\":{\"type\":\"integer\",\"description\":\""
@@ -48,7 +56,7 @@ final class DrawTools {
                         + "\"y\":{\"type\":\"number\",\"description\":\"Top edge, in the "
                         + "same units. Optional.\"},"
                         + "\"font_size\":{\"type\":\"integer\",\"description\":\"Point size "
-                        + "of the name inside the box. Default 10; the box is sized to fit "
+                        + "of the name inside the box. Defaults to the Ramus font for the box type; the box is sized to fit "
                         + "the name at whatever size you give.\"},"
                         + "\"model\":{\"type\":\"string\",\"description\":\"The model's name "
                         + "or id. May be omitted when the file holds only one.\"}},"
@@ -88,8 +96,10 @@ final class DrawTools {
                         + "same name carry the same thing, which is how one flow crosses "
                         + "several diagrams - but on ONE diagram, use a branch rather than a "
                         + "second arrow of the same name. The name is placed clear of the "
-                        + "line with a tilde; give label_x and label_y to put it somewhere "
+                        + "line without a tilde; give label_x and label_y to put it somewhere "
                         + "else, and label_width to say how wide it may run before it wraps. "
+                        + "DFD endpoints take side (left, right, top, bottom); position is a fraction along that side. "
+                        + "Use via for orthogonal bend coordinates and replace_inherited to replace a loose DFD continuation of the same stream. "
                         + "Held in memory until you call save.",
                 "{\"type\":\"object\",\"properties\":{"
                         + "\"name\":{\"type\":\"string\",\"description\":\"What flows along "
@@ -97,6 +107,8 @@ final class DrawTools {
                         + "being branched.\"},"
                         + "\"from\":{\"type\":\"object\",\"description\":\"Where the arrow "
                         + "starts.\",\"properties\":{"
+                        + "\"side\":{\"type\":\"string\",\"enum\":[\"left\",\"right\",\"top\",\"bottom\"]},"
+                        + "\"position\":{\"type\":\"number\",\"minimum\":0,\"maximum\":1},"
                         + "\"activity\":{\"type\":\"integer\"},"
                         + "\"role\":{\"type\":\"string\",\"enum\":[\"output\",\"input\","
                         + "\"control\",\"mechanism\"]},"
@@ -105,17 +117,21 @@ final class DrawTools {
                         + "arrow instead of starting a new one.\"}}},"
                         + "\"to\":{\"type\":\"object\",\"description\":\"Where it ends.\","
                         + "\"properties\":{"
+                        + "\"side\":{\"type\":\"string\",\"enum\":[\"left\",\"right\",\"top\",\"bottom\"]},"
+                        + "\"position\":{\"type\":\"number\",\"minimum\":0,\"maximum\":1},"
                         + "\"activity\":{\"type\":\"integer\"},"
                         + "\"role\":{\"type\":\"string\",\"enum\":[\"output\",\"input\","
                         + "\"control\",\"mechanism\"]},"
                         + "\"border\":{\"type\":\"boolean\"},"
                         + "\"arrow\":{\"type\":\"string\",\"description\":\"Merge into this "
                         + "arrow instead of ending somewhere new.\"}}},"
+                        + "\"via\":{\"type\":\"array\",\"items\":{\"type\":\"array\",\"minItems\":2,\"maxItems\":2,\"items\":{\"type\":\"number\"}}},"
+                        + "\"replace_inherited\":{\"type\":\"boolean\"},"
                         + "\"label_x\":{\"type\":\"number\",\"description\":\"Where to put the "
                         + "name. Optional; placed beside the arrow when left out.\"},"
                         + "\"label_y\":{\"type\":\"number\"},"
                         + "\"font_size\":{\"type\":\"integer\",\"description\":\"Point size of "
-                        + "the name. Default 10, which is what the drawn models use.\"},"
+                        + "the name. Defaults to the Ramus arrow font.\"},"
                         + "\"label_width\":{\"type\":\"number\",\"description\":\"How wide "
                         + "the name may run before it wraps onto another line, in diagram "
                         + "units. Default 200. Narrow it where the arrows are close "
@@ -125,6 +141,19 @@ final class DrawTools {
                         + "\"required\":[\"name\",\"from\",\"to\"]}",
                 (request) -> addArrow(workspace.current(), request));
 
+        Tools.addTool(server, json, "link_dfd_flow",
+                "Connects existing segments of the same stream across a DFD decomposition. "
+                        + "Choose the decomposed activity ID and the direction at that activity. "
+                        + "The child segment must reach the page frame, an external entity or a data store. "
+                        + "The route and label stay in place. The result is held in memory until save.",
+                "{\"type\":\"object\",\"properties\":{"
+                        + "\"activity\":{\"type\":\"integer\"},"
+                        + "\"name\":{\"type\":\"string\"},"
+                        + "\"direction\":{\"type\":\"string\",\"enum\":[\"input\",\"output\"]},"
+                        + "\"model\":{\"type\":\"string\"}},"
+                        + "\"required\":[\"activity\",\"name\",\"direction\"]}",
+                (request) -> linkDfdFlow(workspace.current(), request));
+
         Tools.addTool(server, json, "set_arrow",
                 "Changes an arrow already drawn: renames it, moves its name, turns its tilde "
                         + "- the zig-zag joining the name to the line - on or off, changes "
@@ -133,6 +162,7 @@ final class DrawTools {
                 "{\"type\":\"object\",\"properties\":{"
                         + "\"name\":{\"type\":\"string\",\"description\":\"The arrow's "
                         + "name now.\"},"
+                        + "\"segment_id\":{\"type\":\"integer\",\"description\":\"An arrow segment id from list_arrows. Use it when multiple arrows have the same name on the sheet.\"},"
                         + "\"new_name\":{\"type\":\"string\",\"description\":\"What to call "
                         + "it instead. An existing name makes it the same flow as that "
                         + "one.\"},"
@@ -192,11 +222,70 @@ final class DrawTools {
         session.markChanged();
         return inTransaction(session.getEngine(), () -> {
             DiagramBuilder builder = new DiagramBuilder(session, model, parent);
-            Function added = builder.addActivity(name, number(request, "x"),
-                    number(request, "y"), fontSize(request));
+            String kind = (String) request.getOrDefault("kind", "process");
+            Double x = number(request, "x"), y = number(request, "y");
+            Double width = number(request, "width"), height = number(request, "height");
+            if ((width != null && !(width > 0)) || (height != null && !(height > 0)))
+                throw new IllegalArgumentException("width and height must be positive.");
+            Function added;
+            if (kind.equals("process")) {
+                added = builder.addActivity(name, x, y, fontSize(request));
+            } else {
+                if (parent.getDecompositionType() != MovingArea.DIAGRAM_TYPE_DFD)
+                    throw new IllegalArgumentException("Only a DFD can contain these elements.");
+                int type = switch (kind) {
+                    case "external" -> Function.TYPE_EXTERNAL_REFERENCE;
+                    case "store" -> Function.TYPE_DATA_STORE;
+                    default -> throw new IllegalArgumentException("Unknown DFD kind " + kind);
+                };
+                if (x == null || y == null)
+                    throw new IllegalArgumentException("An external entity or data store needs x and y.");
+                added = builder.getArea().createFunctionalObject(x, y, type, parent);
+                if (width == null)
+                    width = 112.0;
+                if (height == null)
+                    height = type == Function.TYPE_EXTERNAL_REFERENCE ? 54.0 : 35.0;
+                added.setName(name);
+                added.setLink(entityElement(session, kind, name));
+                if (fontSize(request) != null)
+                    added.setFont(added.getFont().deriveFont(fontSize(request).floatValue()));
+            }
+            if (width != null || height != null) {
+                FRectangle rect = added.getBounds();
+                added.setBounds(new FRectangle(rect.getX(), rect.getY(),
+                        width == null ? rect.getWidth() : width,
+                        height == null ? rect.getHeight() : height));
+            }
             builder.commit();
             return Map.of("added", describe(added));
         });
+    }
+
+    private static long entityElement(ModelSession session, String kind, String name) {
+        Engine engine = session.getEngine();
+        String catalogName = kind.equals("external") ? "Внешние сущности" : "Хранилища данных";
+        Qualifier catalog = engine.getQualifiers().stream()
+                .filter(item -> catalogName.equals(item.getName())).findFirst().orElse(null);
+        Attribute attribute = session.nameAttribute();
+        if (catalog == null) {
+            catalog = engine.createQualifier();
+            catalog.setName(catalogName);
+            if (!catalog.getAttributes().contains(attribute))
+                catalog.getAttributes().add(attribute);
+            catalog.setAttributeForName(attribute.getId());
+            engine.updateQualifier(catalog);
+        }
+        for (var entry : engine.getElements(catalog, List.of(attribute)).entrySet())
+            if (name.equals(entry.getValue()[0]))
+                return entry.getKey().getId();
+        RowSet rows = new RowSet(engine, catalog, new Attribute[]{});
+        try {
+            var row = rows.createRow(null);
+            row.setName(name);
+            return row.getElement().getId();
+        } finally {
+            rows.close();
+        }
     }
 
     private static Object setActivity(ModelSession session, Map<String, Object> request)
@@ -260,17 +349,23 @@ final class DrawTools {
         // outside comes in on the left, a control from the top, and nobody has to say so.
         DiagramBuilder.End start = fromActivity == null
                 ? DiagramBuilder.End.frame(toSide)
-                : DiagramBuilder.End.on(fromActivity, fromSide);
+                : DiagramBuilder.End.on(fromActivity, fromSide, endpointPosition(from));
         DiagramBuilder.End finish = toActivity == null
                 ? DiagramBuilder.End.frame(fromSide)
-                : DiagramBuilder.End.on(toActivity, toSide);
+                : DiagramBuilder.End.on(toActivity, toSide, endpointPosition(to));
 
+        List<double[]> bends = waypoints(request.get("via"));
+        boolean replaceInherited = Json.bool(request, "replace_inherited", false);
+        if ((bends != null || replaceInherited)
+                && (parent.getDecompositionType() != MovingArea.DIAGRAM_TYPE_DFD
+                    || fromActivity == null || toActivity == null))
+            throw new IllegalArgumentException("via and replace_inherited require two endpoints on a DFD.");
         session.markChanged();
         return inTransaction(session.getEngine(), () -> {
             DiagramBuilder builder = new DiagramBuilder(session, model, parent);
             builder.addArrow(name, start, finish, number(request, "label_x"),
                     number(request, "label_y"), fontSize(request),
-                    number(request, "label_width"));
+                    number(request, "label_width"), bends, replaceInherited);
             builder.commit();
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("added", name);
@@ -339,7 +434,9 @@ final class DrawTools {
         session.markChanged();
         return inTransaction(session.getEngine(), () -> {
             DiagramBuilder builder = new DiagramBuilder(session, model, parent);
-            builder.setArrow(name, newName == null ? null : newName.toString(),
+            Long segmentId = request.get("segment_id") == null
+                    ? null : (long) Json.integer(request, "segment_id", -1);
+            builder.setArrow(name, segmentId, newName == null ? null : newName.toString(),
                     number(request, "label_x"), number(request, "label_y"),
                     tilde == null ? null : Boolean.valueOf(tilde.toString()),
                     fontSize(request), number(request, "label_width"));
@@ -436,11 +533,25 @@ final class DrawTools {
                             boolean starting) {
         if (activity == null)
             return -1;
+        boolean dfd = parentOf(activity).getDecompositionType() == MovingArea.DIAGRAM_TYPE_DFD;
+        if (end.containsKey("side")) {
+            if (!dfd)
+                throw new IllegalArgumentException("side applies only to DFD arrows.");
+            return switch (end.get("side").toString()) {
+                case "left" -> DiagramBuilder.roleOf("input");
+                case "right" -> DiagramBuilder.roleOf("output");
+                case "top" -> DiagramBuilder.roleOf("control");
+                case "bottom" -> DiagramBuilder.roleOf("mechanism");
+                default -> throw new IllegalArgumentException("Use left, right, top, or bottom.");
+            };
+        }
         Object role = end.get("role");
         if (role == null)
             throw new IllegalArgumentException("\"" + which + "\" names an activity but no "
                     + "role. Say input, control, mechanism or output.");
         int wanted = DiagramBuilder.roleOf(role.toString());
+        if (dfd)
+            return wanted;
         boolean output = "output".equalsIgnoreCase(role.toString());
         if (starting && !output)
             throw new IllegalArgumentException("An arrow starts where something is produced, "
@@ -451,6 +562,86 @@ final class DrawTools {
                     + "\"to\" takes input, control or mechanism rather than \"output\". "
                     + "Swap \"from\" and \"to\".");
         return wanted;
+    }
+
+    private static Object linkDfdFlow(ModelSession session, Map<String, Object> request)
+            throws Exception {
+        Qualifier model = DiagramTools.resolveModel(session, request);
+        DataPlugin plugin = session.getDataPlugin(model);
+        Function child = activity(plugin, Json.integer(request, "activity", -1), model);
+        Function parent = parentOf(child);
+        if (parent.getDecompositionType() != MovingArea.DIAGRAM_TYPE_DFD
+                || child.getDecompositionType() != MovingArea.DIAGRAM_TYPE_DFD)
+            throw new IllegalArgumentException("The selected process must decompose one DFD sheet into another.");
+        String name = Json.string(request, "name");
+        boolean input = switch (Json.string(request, "direction")) {
+            case "input" -> true;
+            case "output" -> false;
+            default -> throw new IllegalArgumentException("Choose direction input or output.");
+        };
+
+        List<Sector> parents = parent.getSectors().stream()
+                .filter(s -> name.equals(s.getName()))
+                .filter(s -> child.equals((input ? s.getEnd() : s.getStart()).getFunction()))
+                .toList();
+        List<Sector> children = child.getSectors().stream()
+                .filter(s -> name.equals(s.getName()))
+                .filter(s -> isDfdBoundary(input ? s.getStart() : s.getEnd()))
+                .filter(s -> (input ? s.getEnd() : s.getStart()).getCrosspoint() != null)
+                .toList();
+        if (parents.size() != 1 || children.size() != 1)
+            throw new IllegalArgumentException("Expected one parent and one child segment for " + name
+                    + "; found " + parents.size() + " and " + children.size() + ".");
+        Sector upper = parents.get(0);
+        Sector lower = children.get(0);
+        NSectorBorder parentEnd = input ? upper.getEnd() : upper.getStart();
+        NSectorBorder childEnd = input ? lower.getStart() : lower.getEnd();
+        if (parentEnd.getCrosspoint() == null)
+            throw new IllegalArgumentException("The parent flow has no point on this process.");
+        if (upper.getStream() == null || !upper.getStream().equals(lower.getStream()))
+            throw new IllegalArgumentException("The selected segments must share one stream.");
+        boolean alreadyLinked = childEnd.getCrosspoint() == parentEnd.getCrosspoint();
+        if (!alreadyLinked) {
+            session.markChanged();
+            inTransaction(session.getEngine(), () -> {
+                DiagramBuilder.attachDfdContinuation(lower, childEnd, parentEnd.getCrosspoint());
+                return null;
+            });
+        }
+        return Map.of("name", name, "activity", child.getElement().getId(),
+                "direction", input ? "input" : "output", "already_linked", alreadyLinked);
+    }
+
+    private static boolean isDfdBoundary(NSectorBorder border) {
+        Function function = border.getFunction();
+        return border.getBorderType() >= 0 || function != null
+                && (function.getType() == Function.TYPE_EXTERNAL_REFERENCE
+                    || function.getType() == Function.TYPE_DATA_STORE);
+    }
+
+    private static Double endpointPosition(Map<String, Object> end) {
+        Double position = number(end, "position");
+        if (position != null && !(position >= 0 && position <= 1))
+            throw new IllegalArgumentException("position must be between 0 and 1.");
+        return position;
+    }
+
+    private static List<double[]> waypoints(Object value) {
+        if (value == null)
+            return null;
+        if (!(value instanceof List<?> values))
+            throw new IllegalArgumentException("via must be an array of [x, y] points.");
+        var points = new ArrayList<double[]>();
+        for (Object point : values) {
+            if (!(point instanceof List<?> coordinates) || coordinates.size() != 2
+                    || !(coordinates.get(0) instanceof Number x)
+                    || !(coordinates.get(1) instanceof Number y)
+                    || !(x.doubleValue() >= 7 && x.doubleValue() <= 793)
+                    || !(y.doubleValue() >= 7 && y.doubleValue() <= 437))
+                throw new IllegalArgumentException("Each via point must be inside the diagram as [x, y].");
+            points.add(new double[]{x.doubleValue(), y.doubleValue()});
+        }
+        return points;
     }
 
     private static Double number(Map<String, Object> request, String key) {

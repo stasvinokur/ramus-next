@@ -333,16 +333,7 @@ public final class ModelSession implements AutoCloseable {
 
         rememberWhichDiagramToOpen();
 
-        File partial = File.createTempFile(file.getName(), ".part", file.getParentFile());
-        boolean written = false;
-        try {
-            fileEngine.saveToFile(partial);
-            written = true;
-        } finally {
-            if (!written)
-                partial.delete();
-        }
-        Files.move(partial.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        fileEngine.saveToFileAtomically(file);
         dirty = false;
     }
 

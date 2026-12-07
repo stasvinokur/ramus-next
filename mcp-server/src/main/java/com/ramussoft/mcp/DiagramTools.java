@@ -211,8 +211,10 @@ final class DiagramTools {
             out.put("code", code(function));
             out.put("name", function.getName());
             out.put("type", typeName(function.getType()));
-            if (includeGeometry)
+            if (includeGeometry) {
                 out.put("bounds", DiagramGeometry.rectangle(function.getBounds()));
+                out.put("font_size", function.getFont().getSize());
+            }
             out.put("arrows", arrowsOf(byActivity.get(childId)));
             children.add(out);
         }

@@ -257,16 +257,24 @@ remembered.
 - **`add_activity`** — a box on a diagram. The diagram is the decomposition of whichever
   activity you name as the parent, and it is created when that activity had none. Position
   is optional: without one the boxes step down the diagonal, which is how an IDEF0 diagram is
-  read and how the activities get their numbers.
+  read and how the activities get their numbers. In a DFD, use `kind: "external"`
+  for an external entity or `kind: "store"` for a data store. Supply `x` and `y` for
+  these nodes. References of the same kind and name reuse the same catalog entry.
 - **`set_activity`** — move it, resize it, rename it, change the size of its text.
 - **`add_arrow`** — an arrow with a name. Each end is one of three things: an activity with
   the role the arrow plays there — `{"activity": 12, "role": "input"}` — the edge of the
   page, `{"border": true}`, or an arrow already on the diagram, `{"arrow": "Standard"}`,
   which **branches** it. An arrow leaves an output and arrives at an input, a control or a
   mechanism, so `from` takes the output end; a border end needs no side, it takes the one
-  that matches the other end.
+  that matches the other end. For DFD arrows, either end can use `side` with `left`,
+  `right`, `top` or `bottom`. Set `position` to a fraction along that side and use
+  `via` for intermediate orthogonal waypoints.
 - **`set_arrow`** — rename an arrow, move its name, turn its tilde on or off, change the size
-  it is written in or the width it wraps at.
+  it is written in or the width it wraps at. When several segments on the sheet share a
+  name, use the `id` from `list_arrows` as `segment_id`.
+- **`link_dfd_flow`** — connect an existing parent and child segment that carry the
+  same flow. Supply the decomposed activity ID, the flow name and its direction at
+  that activity. `list_arrows` reports cross-sheet connections and tunnels.
 - **`remove_arrow`**, **`remove_activity`** — removing a box takes its arrows with it.
 
 Two arrows given the same name carry the same thing. That is not a convenience: one stream
@@ -279,20 +287,17 @@ stream and meet at crosspoints, so a report sees one thing arriving in four plac
 separate arrows with equal names look the same and mean something else. The mirror case — two
 outputs joining into one arrow — is the same call with the arrow named as the `to` end.
 
-**Names are placed for you.** Each arrow gets its name written clear of its own line and
-joined to it by the zig-zag the notation asks for — Ramus calls it a tilde. A name beside a
-vertical arrow steps along it, an arrow leaving a box is named just outside that box, and a
-name that would land on its own box is lifted above it. Give `label_x` and `label_y` to put
-one somewhere else, `font_size` to change how big it is written, and `label_width` to say how
-wide it may run before it wraps — narrow where the arrows are close together, wider to keep a
-long name on one line. The size is stored in the file, so the diagram looks the same on a
-machine whose settings differ.
+Arrow names use the standard Ramus font and sit beside the line. To adjust a label, use
+`label_x` and `label_y` for its position, `font_size` for its size, and `label_width` for
+wrapping. Use `set_arrow` with `tilde: true` to display a leader when needed.
 
 **Decomposing works the way it does in the application.** When you add the first box inside
 an activity, the arrows of the diagram above appear here already, each with one end loose at
 the edge of the page. Draw an arrow with the name of one of those and it is that stub which
 gets connected — not a second arrow with the same name. The two levels stay joined, which is
-what makes the model consistent rather than merely similar.
+what makes the model consistent rather than merely similar. Use `replace_inherited: true`
+on a DFD child sheet to connect the inherited flow through a local external entity or
+data store.
 
 ### The title block
 

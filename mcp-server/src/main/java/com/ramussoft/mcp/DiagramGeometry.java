@@ -11,6 +11,7 @@ import java.util.Vector;
 import com.dsoft.pb.types.FRectangle;
 import com.dsoft.pb.types.FloatPoint;
 
+import com.ramussoft.pb.Crosspoint;
 import com.ramussoft.pb.DataPlugin;
 import com.ramussoft.pb.Function;
 import com.ramussoft.pb.Row;
@@ -95,6 +96,15 @@ final class DiagramGeometry {
     Vector<PaintSector> sectors() {
         Vector<PaintSector> sectors = area.getRefactor().getSectors();
         return sectors == null ? new Vector<PaintSector>() : sectors;
+    }
+
+    PaintSector arrowById(long id) {
+        for (PaintSector paint : sectors()) {
+            Sector sector = paint.getSector();
+            if (sector != null && sector.getGlobalId().getLocalId() == id)
+                return paint;
+        }
+        return null;
     }
 
     /** The arrow of this name on this diagram, or null. */
@@ -231,9 +241,13 @@ final class DiagramGeometry {
             if (sector == null)
                 continue;
             Map<String, Object> row = new LinkedHashMap<>();
+            row.put("id", sector.getGlobalId().getLocalId());
+            row.put("font_size", paint.getFont().getSize());
             row.put("name", sector.getName() == null ? null : sector.getName().trim());
             row.put("from", end(sector.getStart()));
             row.put("to", end(sector.getEnd()));
+            addContinuationDetails(row, "from", sector, sector.getStart(), paint.getStartTunnelType());
+            addContinuationDetails(row, "to", sector, sector.getEnd(), paint.getEndTunnelType());
             if (paint.isPart())
                 // A segment with an end that is attached to nothing: drawn, but not yet a
                 // connection. Worth saying, because it looks finished on the page.
@@ -277,6 +291,27 @@ final class DiagramGeometry {
      * One end of a segment: the activity it touches and the role it plays there, or the side
      * of the page it runs off, or the junction it meets.
      */
+    private static void addContinuationDetails(Map<String, Object> row, String end,
+                                               Sector sector, SectorBorder border, int tunnel) {
+        if (tunnel != Crosspoint.TUNNEL_NONE)
+            row.put(end + "_tunnel", tunnel);
+        if (border == null || border.getCrosspoint() == null)
+            return;
+        List<Long> sheets = new ArrayList<>();
+        for (Sector opposite : border.getCrosspoint().getOppozite(sector)) {
+            Function sheet = opposite.getFunction();
+            if (sheet != null && !sheet.equals(sector.getFunction())
+                    && opposite.getStart().getCrosspoint() != null
+                    && opposite.getEnd().getCrosspoint() != null) {
+                long id = sheet.getElement().getId();
+                if (!sheets.contains(id))
+                    sheets.add(id);
+            }
+        }
+        if (!sheets.isEmpty())
+            row.put(end + "_linked_sheets", sheets);
+    }
+
     private static Map<String, Object> end(SectorBorder border) {
         Map<String, Object> out = new LinkedHashMap<>();
         if (border == null) {
